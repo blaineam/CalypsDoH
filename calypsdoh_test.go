@@ -216,3 +216,24 @@ func TestDNSBlockedResponse(t *testing.T) {
 		t.Errorf("Expected NXDOMAIN (rcode %d), got rcode %d", dns.RcodeNameError, resp.Rcode)
 	}
 }
+
+func TestBatchEscapeBlocksCommandInjection(t *testing.T) {
+	got := batchEscape("a&calc.exe&|\"%PATH% x")
+	for _, bad := range []string{"&", "|", "\"", " ", "<", ">", "^"} {
+		if strings.Contains(got, bad) {
+			t.Fatalf("batchEscape left %q in %q", bad, got)
+		}
+	}
+	if !strings.Contains(got, "%%26") || !strings.Contains(got, "%%25") {
+		t.Fatalf("expected doubled percent escapes, got %q", got)
+	}
+}
+
+func TestContainsStrAndClampLen(t *testing.T) {
+	if !containsStr([]string{"a", "bb"}, "bb") || containsStr([]string{"a"}, "b") || containsStr(nil, "") {
+		t.Fatal("containsStr wrong")
+	}
+	if len(clampLen(strings.Repeat("x", 500))) != maxNameLen {
+		t.Fatal("clampLen did not clamp")
+	}
+}

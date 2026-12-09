@@ -38,6 +38,23 @@ func parseIP6(s string) net.IP {
 	return ip
 }
 
+// batchEscape percent-encodes everything except RFC 3986 unreserved characters, then
+// doubles each '%' so cmd.exe keeps it literal inside a .bat file. url.PathEscape alone
+// leaves '&', '$', '=' and friends, which would let a crafted identity or device name
+// inject commands into the generated Windows installer.
+func batchEscape(s string) string {
+	var b strings.Builder
+	for _, c := range []byte(s) {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '-', c == '.', c == '_', c == '~':
+			b.WriteByte(c)
+		default:
+			fmt.Fprintf(&b, "%%%%%02X", c)
+		}
+	}
+	return b.String()
+}
+
 func xmlEscape(s string) string {
 	r := strings.NewReplacer(
 		"&", "&amp;",
@@ -53,9 +70,9 @@ func GenerateAppleProfile(w http.ResponseWriter, host, identity, deviceName, saf
 	serverURL := fmt.Sprintf("https://%s%s%s%s%s",
 		xmlEscape(host),
 		xmlEscape(cfg.DLPrefix),
-		xmlEscape(identity),
+		xmlEscape(url.PathEscape(identity)),
 		xmlEscape(cfg.DLDelimiter),
-		url.PathEscape(deviceName),
+		xmlEscape(url.PathEscape(deviceName)),
 	)
 
 	w.Header().Set("Content-Type", "application/x-apple-aspen-config")
@@ -114,9 +131,9 @@ func GenerateWindowsInstaller(w http.ResponseWriter, host, identity, deviceName,
 	dohAddr := fmt.Sprintf("https://%s%s%s%s%s",
 		host,
 		cfg.DLPrefix,
-		url.PathEscape(identity),
+		batchEscape(identity),
 		cfg.DLDelimiter,
-		url.PathEscape(deviceName),
+		batchEscape(deviceName),
 	)
 
 	w.Header().Set("Content-Type", "application/bat")

@@ -101,6 +101,8 @@ ExecStart=$BINARY
 WorkingDirectory=$SCRIPT_DIR
 Restart=on-failure
 RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
 
 [Install]
 WantedBy=default.target

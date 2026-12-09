@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -99,12 +100,23 @@ func (s *Server) parseIdentityFromPath(r *http.Request) (string, string) {
 	path = strings.Trim(path, "/")
 	parts := strings.SplitN(path, s.config.DLDelimiter, 2)
 	if len(parts) == 2 {
-		return parts[0], parts[1]
+		return clampLen(parts[0]), clampLen(parts[1])
 	}
 	if len(parts) == 1 && parts[0] != "" {
-		return parts[0], ""
+		return clampLen(parts[0]), ""
 	}
 	return "", ""
+}
+
+// maxNameLen bounds identity and device names, which end up in log file names, log lines
+// and generated installers.
+const maxNameLen = 128
+
+func clampLen(s string) string {
+	if len(s) > maxNameLen {
+		return s[:maxNameLen]
+	}
+	return s
 }
 
 func (s *Server) extractDNSQuery(r *http.Request) ([]byte, error) {
@@ -260,11 +272,11 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request, identity
 	}
 }
 
+// containsStr compares in constant time: identities are bearer tokens in the URL path.
 func containsStr(slice []string, s string) bool {
+	found := 0
 	for _, v := range slice {
-		if v == s {
-			return true
-		}
+		found |= subtle.ConstantTimeCompare([]byte(v), []byte(s))
 	}
-	return false
+	return found == 1
 }
