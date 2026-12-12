@@ -27,9 +27,13 @@ const (
 type Server struct {
 	config    *Config
 	blocklist *Blocklist
+	limiter   *rateLimiter
 }
 
 func (s *Server) HandleRequest(w http.ResponseWriter, r *http.Request) {
+	if s.limited(w, r) {
+		return
+	}
 	// Parse identity and device from URL path
 	identity, deviceName := s.parseIdentityFromPath(r)
 

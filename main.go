@@ -20,6 +20,7 @@ func main() {
 	srv := &Server{
 		config:    cfg,
 		blocklist: bl,
+		limiter:   newRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst),
 	}
 
 	mux := http.NewServeMux()
@@ -56,6 +57,12 @@ type Config struct {
 	DLPrefix          string
 	DLDelimiter       string
 	StorageDir        string
+	RateLimitRPS      float64
+	RateLimitBurst    int
+	TrustProxy        bool
+	InstallerBaseURL  string
+	NssmSHA256        string
+	DNSProxySHA256    string
 }
 
 var defaultDOHServers = []string{
@@ -96,6 +103,10 @@ func loadConfig() *Config {
 		DLPrefix:    "/",
 		DLDelimiter: "/",
 		StorageDir:  "Storage",
+
+		RateLimitRPS:     20,
+		RateLimitBurst:   60,
+		InstallerBaseURL: "https://barker.wemiller.com/CalypsDoH/Installers/Windows",
 	}
 
 	if ids := os.Getenv("ALLOWED_IDENTITIES"); ids != "" {
@@ -157,6 +168,23 @@ func loadConfig() *Config {
 	if s := os.Getenv("STORAGE_DIR"); s != "" {
 		cfg.StorageDir = s
 	}
+
+	if v := os.Getenv("RATE_LIMIT_RPS"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 {
+			cfg.RateLimitRPS = f // 0 disables
+		}
+	}
+	if v := os.Getenv("RATE_LIMIT_BURST"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.RateLimitBurst = n
+		}
+	}
+	cfg.TrustProxy = os.Getenv("TRUST_PROXY") == "true"
+	if v := os.Getenv("INSTALLER_BASE_URL"); v != "" {
+		cfg.InstallerBaseURL = strings.TrimRight(v, "/")
+	}
+	cfg.NssmSHA256 = strings.ToLower(strings.TrimSpace(os.Getenv("NSSM_SHA256")))
+	cfg.DNSProxySHA256 = strings.ToLower(strings.TrimSpace(os.Getenv("DNSPROXY_SHA256")))
 
 	return cfg
 }

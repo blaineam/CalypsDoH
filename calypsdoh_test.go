@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 )
@@ -235,5 +236,94 @@ func TestContainsStrAndClampLen(t *testing.T) {
 	}
 	if len(clampLen(strings.Repeat("x", 500))) != maxNameLen {
 		t.Fatal("clampLen did not clamp")
+	}
+}
+
+func TestRateLimiterBurstThenRefill(t *testing.T) {
+	l := newRateLimiter(2, 3)
+	now := time.Unix(1000, 0)
+	l.now = func() time.Time { return now }
+	for i := 0; i < 3; i++ {
+		if ok, _ := l.allow("a"); !ok {
+			t.Fatalf("request %d inside burst was limited", i)
+		}
+	}
+	if ok, wait := l.allow("a"); ok || wait < 1 {
+		t.Fatalf("request beyond burst should be limited with a wait, got ok=%v wait=%d", ok, wait)
+	}
+	if ok, _ := l.allow("b"); !ok {
+		t.Fatal("a different client must have its own bucket")
+	}
+	now = now.Add(time.Second) // 2 tokens back
+	if ok, _ := l.allow("a"); !ok {
+		t.Fatal("bucket should refill over time")
+	}
+}
+
+func TestRateLimiterDisabledAndNil(t *testing.T) {
+	var nilL *rateLimiter
+	if ok, _ := nilL.allow("x"); !ok {
+		t.Fatal("nil limiter must allow")
+	}
+	if ok, _ := newRateLimiter(0, 1).allow("x"); !ok {
+		t.Fatal("rate 0 disables limiting")
+	}
+}
+
+func TestClientKeyIgnoresSpoofedForwardedFor(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "203.0.113.9:5555"
+	r.Header.Set("X-Forwarded-For", "1.2.3.4")
+	if k := clientKey(r, false); k != "203.0.113.9" {
+		t.Fatalf("untrusted proxy header was believed: %s", k)
+	}
+	if k := clientKey(r, true); k != "1.2.3.4" {
+		t.Fatalf("trusted proxy header ignored: %s", k)
+	}
+	r.RemoteAddr = "[2001:db8:1:2:aaaa:bbbb:cccc:dddd]:1"
+	r.Header.Del("X-Forwarded-For")
+	if k := clientKey(r, false); k != "2001:db8:1:2::" {
+		t.Fatalf("IPv6 should be grouped by /64, got %s", k)
+	}
+}
+
+func TestHandleRequestRateLimited(t *testing.T) {
+	s := &Server{config: &Config{}, limiter: newRateLimiter(0.001, 1)}
+	for i, want := range []int{http.StatusBadRequest, http.StatusTooManyRequests} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/x", nil)
+		r.RemoteAddr = "198.51.100.1:1"
+		s.HandleRequest(w, r)
+		if w.Code != want {
+			t.Fatalf("request %d: got %d want %d", i, w.Code, want)
+		}
+	}
+}
+
+func TestWindowsInstallerRequiresPinnedHashes(t *testing.T) {
+	cfg := &Config{DLPrefix: "/", DLDelimiter: "/", InstallerBaseURL: "https://example.com/win"}
+	w := httptest.NewRecorder()
+	GenerateWindowsInstaller(w, "h", "id", "dev", "dev", cfg)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("installer must not be generated without pinned hashes, got %d", w.Code)
+	}
+	cfg.NssmSHA256 = strings.Repeat("a", 64)
+	cfg.DNSProxySHA256 = strings.Repeat("b", 64)
+	w = httptest.NewRecorder()
+	GenerateWindowsInstaller(w, "h", "id", "dev", "dev", cfg)
+	body := w.Body.String()
+	for _, want := range []string{"call :fetch nssm.exe " + cfg.NssmSHA256, "call :fetch dnsproxy.exe " + cfg.DNSProxySHA256, "certutil -hashfile", "https://example.com/win/%~1"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("installer missing %q", want)
+		}
+	}
+	if strings.Contains(body, "%!") {
+		t.Error("format verb error in installer output")
+	}
+	cfg.NssmSHA256 = "zz"
+	w = httptest.NewRecorder()
+	GenerateWindowsInstaller(w, "h", "id", "dev", "dev", cfg)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatal("malformed hash must be rejected")
 	}
 }

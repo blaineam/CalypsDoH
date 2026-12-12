@@ -127,7 +127,16 @@ func GenerateAppleProfile(w http.ResponseWriter, host, identity, deviceName, saf
 </plist>`, serverURL, uuid.New().String(), uuid.New().String())
 }
 
+var sha256HexRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var safeURLRe = regexp.MustCompile(`^https://[A-Za-z0-9._~:/\-]+$`)
+
 func GenerateWindowsInstaller(w http.ResponseWriter, host, identity, deviceName, safeName string, cfg *Config) {
+	// The installer runs the downloaded programs as administrator, so it refuses to be
+	// generated unless the operator has pinned both binaries by SHA-256.
+	if !sha256HexRe.MatchString(cfg.NssmSHA256) || !sha256HexRe.MatchString(cfg.DNSProxySHA256) || !safeURLRe.MatchString(cfg.InstallerBaseURL) {
+		http.Error(w, "Windows installer unavailable: set NSSM_SHA256 and DNSPROXY_SHA256 (64 hex chars) on the server", http.StatusServiceUnavailable)
+		return
+	}
 	dohAddr := fmt.Sprintf("https://%s%s%s%s%s",
 		host,
 		cfg.DLPrefix,
@@ -160,9 +169,11 @@ exit /b
 :run
     set DoHClientAddress=%s
 
-    curl.exe --output C:\nssm.exe --url https://barker.wemiller.com/CalypsDoH/Installers/Windows/nssm.exe
-    curl.exe --output C:\dnsproxy.exe --url https://barker.wemiller.com/CalypsDoH/Installers/Windows/dnsproxy.exe
-    net stop Barker
+    rem Both programs run as administrator, so each is downloaded to a temp name and only
+    rem moved into place when its SHA-256 matches the value pinned by the server.
+    net stop Barker >nul 2>&1
+    call :fetch nssm.exe %s || exit /b 1
+    call :fetch dnsproxy.exe %s || exit /b 1
     C:\nssm.exe remove Barker
     C:\nssm.exe install Barker "C:\dnsproxy.exe" "-l 0.0.0.0 -p 53 -u %%DoHClientAddress%% -b 1.1.1.1:53"
     net start Barker
@@ -190,11 +201,32 @@ exit /b
     ipconfig /flushdns 1>NUL
 exit /b
 
+:fetch
+    set "target=C:\%%~1"
+    set "tmpfile=C:\%%~1.download"
+    del "%%tmpfile%%" 2>nul
+    curl.exe --fail --silent --show-error --output "%%tmpfile%%" --url %s/%%~1
+    if errorlevel 1 (
+        echo Download of %%~1 failed.
+        del "%%tmpfile%%" 2>nul
+        exit /b 1
+    )
+    set "actual="
+    for /f "skip=1 tokens=* delims=" %%%%H in ('certutil -hashfile "%%tmpfile%%" SHA256') do if not defined actual set "actual=%%%%H"
+    set "actual=%%actual: =%%"
+    if /i not "%%actual%%"=="%%~2" (
+        echo SHA-256 mismatch for %%~1, refusing to install.
+        del "%%tmpfile%%" 2>nul
+        exit /b 1
+    )
+    move /y "%%tmpfile%%" "%%target%%" >nul
+exit /b 0
+
 :UACPrompt
     echo Set UAC = CreateObject^("Shell.Application"^) > "%%temp%%\getadmin.vbs"
     echo UAC.ShellExecute "cmd.exe", "/c %%~s0 %%~1", "", "runas", 1 >> "%%temp%%\getadmin.vbs"
 
     "%%temp%%\getadmin.vbs"
     del "%%temp%%\getadmin.vbs"
-    exit /B`, dohAddr)
+    exit /B`, dohAddr, cfg.NssmSHA256, cfg.DNSProxySHA256, cfg.InstallerBaseURL)
 }
