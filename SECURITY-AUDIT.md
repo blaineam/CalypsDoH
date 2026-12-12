@@ -1,8 +1,8 @@
 # Security Audit
 
-- **Last audit:** 2026-12-09 (AI-assisted, Claude, iterative loop)
-- **Audited commit:** 1edc9b7297f56cf59fdc45a2560c2bf99e8bfbe8
-- **Result:** owner action pending
+- **Last audit:** 2026-12-12 (AI-assisted, Claude, iterative loop)
+- **Audited commit:** 538aa8c38cb5c8b6e7f1a339c95910bad69fbb0b
+- **Result:** clean, no open findings
 - **Method:** see AUDIT-PROMPT.md template (checklist + fix-until-clean loop)
 
 ## Findings fixed
@@ -13,6 +13,8 @@
 | 3 | Low | AuthN | Identity (bearer token) comparison was not constant time; now uses crypto/subtle. | 1edc9b7 |
 | 4 | Low | DoS | Identity/device names were unbounded and used for per-identity log file names; now clamped to 128 bytes. | 1edc9b7 |
 | 5 | Info | Hardening | systemd user unit gained NoNewPrivileges and PrivateTmp. | 1edc9b7 |
+| 6 | Medium | Supply chain | The Windows installer ran `nssm.exe` and `dnsproxy.exe` as administrator with no integrity check. It now downloads to a temp name, verifies SHA-256 with `certutil`, and only then installs; the endpoint refuses to generate the installer (503) unless `NSSM_SHA256` and `DNSPROXY_SHA256` are set on the server. | 538aa8c |
+| 7 | Low | DoS | No rate limiting on the DoH endpoint. Added a per-client token bucket (`RATE_LIMIT_RPS` 20, `RATE_LIMIT_BURST` 60, IPv6 grouped by /64, `X-Forwarded-For` only trusted with `TRUST_PROXY=true`); answers 429 with Retry-After. | 538aa8c |
 
 Regression tests added for 1 and 3/4. go vet, go test and govulncheck are clean.
 
@@ -22,10 +24,10 @@ Regression tests added for 1 and 3/4. go vet, go test and govulncheck are clean.
 - Blocklists are fetched over HTTPS from the configured URLs without signature checks (size capped at 50 MB, cache fallback).
 
 ## Owner action required
-- The Windows installer downloads `nssm.exe` and `dnsproxy.exe` from barker.wemiller.com over HTTPS and runs them as administrator with no hash or signature check (downloader.go, GenerateWindowsInstaller). Decide on pinned SHA-256 values (or vendor the binaries) and the audit can add verification with `certutil -hashfile`.
-- No rate limiting on the DoH endpoint; put it behind a reverse proxy or firewall if exposed publicly.
+- Set `NSSM_SHA256` and `DNSPROXY_SHA256` (`shasum -a 256` of the hosted binaries) on the deployed server; until then the Windows installer endpoint answers 503 by design. If it runs behind a reverse proxy, also set `TRUST_PROXY=true`.
 
 ## History
 | Date | Commit | Passes | Result |
 |------|--------|--------|--------|
 | 2026-12-09 | 1edc9b7 | 2 | owner action pending |
+| 2026-12-12 | 538aa8c | 1 | clean, owner deploy step only |
